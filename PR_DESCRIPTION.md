@@ -1,4 +1,4 @@
-# Add finish_on_verified and reuse_plugin_sessions for plugin chats
+# Add finish_on_verified and reuse_plugin_sessions for plugin chats (zl166)
 
 COMP 480/580 final project (Ziwen Liu, zl166). Two new `WebConfig` flags, both off by default, so nothing changes unless they are turned on.
 

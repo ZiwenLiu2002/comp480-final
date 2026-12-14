@@ -24,7 +24,7 @@ I added two flags to NanoAgent, both off by default:
 \end{itemize}
 
 Code: \url{https://github.com/ZiwenLiu2002/nanoagent/tree/efficiency} (commit \cs{8cc13bb20}).
-Pull request: \url{TODO-PR-LINK}.
+Pull request: \url{https://github.com/RUSH-LAB/nanoagent/pull/74}.
 Experiment scripts and data: \url{https://github.com/ZiwenLiu2002/comp480-final}.
 
 %-------------------------------------------------------------------
@@ -86,7 +86,7 @@ Task & M & Cached & Input & Output & Success & Latency (s) & Failures: where and
 Two things I noticed from these runs:
 \begin{itemize}
 \item On the four tool tasks, every run made two model calls. The first calls the task. The second only repeats the verified result in words.
-\item On the same four tasks, most of the time was spent in the plugin (4.3--4.7\,s per run on average), not in the model (1.5--2.6\,s). Each call starts the plugin from scratch.
+\item On the same four tasks, most of the time was spent in the plugin (4.3--4.7\,s per run on average, depending on the model), not in the model (1.5--2.6\,s). Each call starts the plugin from scratch.
 \end{itemize}
 These two observations are where flags A and B come from.
 
