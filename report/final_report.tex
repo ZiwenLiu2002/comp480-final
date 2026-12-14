@@ -1,0 +1,369 @@
+\documentclass[10pt]{article}
+\usepackage[margin=0.72in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{graphicx,booktabs,tabularx,multirow,enumitem,xcolor}
+\usepackage[hidelinks]{hyperref}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.4em}
+\setlist{itemsep=0.1em,topsep=0.2em}
+\sloppy\emergencystretch=2em
+\newcommand{\cs}[1]{\texttt{#1}}
+
+\title{COMP 480/580 Final Project:\\Ending on a Verified Result and Reusing the Plugin Process in NanoAgent}
+\author{Ziwen Liu \quad NetID: \textbf{zl166} \quad GitHub: ZiwenLiu2002}
+\date{December 15, 2026}
+
+\begin{document}
+\maketitle
+
+\textbf{Summary.} I added two switches to the NanoAgent harness, both off by default.
+\textbf{A (\cs{finish\_on\_verified})} ends a plugin chat as soon as a task's result passes its deterministic verifier, instead of calling the model again to restate the result.
+\textbf{B (\cs{reuse\_plugin\_sessions})} keeps a plugin's process alive between tool-task calls in the same workspace, instead of launching it for every call.
+On my five milestone plugins, three LLMs and five repetitions per cell (300 runs), A+B cut tokens per run by 38--40\% and warm latency by 35--40\% within each model. Success was unchanged up to sampling noise.
+Code: branch \cs{efficiency} (commit \cs{469b592b3}) of a fork of \url{https://github.com/RUSH-LAB/nanoagent}; pull request: \url{TODO-PR-LINK}.
+
+%-------------------------------------------------------------------
+\section*{0. Explore and Evaluate the App}
+
+\textbf{How the app was run.} On 2026-12-13, rush-lab.org returned HTTP 502 for every plugin, including the TA's arXiv plugin, even though the Connection page showed \emph{Connected}. The RUSH Lab desktop app's \emph{This computer} connection also failed: its NanoAgent did not start because the Windows AppContainer sandbox self-check failed (\cs{WinError 10054} at the egress-proxy probe).
+
+I therefore reproduced rush-lab.org's plugin chat locally with NanoAgent's own code (\cs{web/plugin\_agent.py}: \cs{plugin\_prompt}, \cs{TaskTool}, \cs{task\_agent}, the \cs{Agent} loop) and the deployed configuration in \cs{deploy/railway/nanoagent.yaml}:
+\begin{itemize}
+\item \cs{deepseek/deepseek-v4-flash-0731} through OpenRouter;
+\item temperature 0, \cs{max\_tokens} 2048, \cs{max\_steps} 6, \cs{cost\_limit} \$0.10, \cs{token\_limit} 65536, task timeout 180\,s;
+\item the same system prompt, and \cs{sandbox: none}, as in the deployment.
+\end{itemize}
+Two other OpenRouter models were run with the same settings.
+
+This setup differs from a run on the site in three ways:
+\begin{itemize}
+\item There is no web, relay or HTTP layer. Latency therefore excludes network round trips and page rendering; token counts are unaffected.
+\item The page's optional ``Application instructions'' are not added.
+\item The desktop app on Windows would launch each plugin inside an AppContainer, which adds launch overhead. B's latency saving should be larger there, but I did not measure it.
+\end{itemize}
+
+\textbf{Inputs and success.} The prompts are the natural-language task inputs I used for the milestone's RUSH runs (Section~1). A run succeeds only if all three hold, judged from the transcript without an LLM:
+\begin{enumerate}[label=(\roman*)]
+\item the agent called the plugin task;
+\item its arguments equal the task input stated in the prompt (checked against a canonical JSON form);
+\item the plugin's verifier accepted the output.
+\end{enumerate}
+
+Table~\ref{tab:task0} gives the baseline (unmodified NanoAgent) results, as the mean $\pm$ standard deviation over 5 runs per cell:
+\begin{itemize}
+\item Tokens are summed over every model call of a run, including the inner agent of balanced-batch's agent task.
+\item Cached tokens are the part of the input tokens the provider served from its prompt cache. OpenRouter reported none for Haiku and Gemini.
+\item Latency is the wall-clock time of one chat.
+\end{itemize}
+
+\begin{table}[h]
+\centering\small
+\caption{Task 0: baseline NanoAgent per task and model (5 runs each). H = \cs{anthropic/claude-haiku-5.5}, D = \cs{deepseek/deepseek-v4-flash-0731}, G = \cs{google/gemini-3.5-flash-lite}.}
+\label{tab:task0}
+\begin{tabularx}{\textwidth}{llrrrcrX}
+\toprule
+Task & M & Cached & Input & Output & Success & Latency (s) & Failures: where and why\\
+\midrule
+\multirow{3}{*}{balanced-batch} & H & 0 & 5851 $\pm$ 0 & 717 $\pm$ 69 & 5/5 & 13.5 $\pm$ 0.4 & --\\
+ & D & 3430 $\pm$ 343 & 4971 $\pm$ 97 & 696 $\pm$ 27 & 5/5 & 12.7 $\pm$ 2.0 & --\\
+ & G & 0 & 2385 $\pm$ 325 & 309 $\pm$ 40 & 4/5 & 13.6 $\pm$ 0.9 & 1$\times$ verifier: the inner agent returned \{a,c\},\{b,d\} (max load 14), not the optimum 13\\
+\midrule
+\multirow{3}{*}{ranked-choice} & H & 0 & 1918 $\pm$ 0 & 434 $\pm$ 35 & 5/5 & 7.6 $\pm$ 1.3 & --\\
+ & D & 819 $\pm$ 334 & 1588 $\pm$ 11 & 221 $\pm$ 8 & 5/5 & 5.9 $\pm$ 0.5 & --\\
+ & G & 0 & 617 $\pm$ 0 & 113 $\pm$ 27 & 5/5 & 5.7 $\pm$ 0.3 & --\\
+\midrule
+\multirow{3}{*}{ipv4-subnets} & H & 0 & 1914 $\pm$ 0 & 270 $\pm$ 10 & 5/5 & 6.6 $\pm$ 0.1 & --\\
+ & D & 922 $\pm$ 140 & 1588 $\pm$ 86 & 265 $\pm$ 28 & 5/5 & 6.0 $\pm$ 0.2 & --\\
+ & G & 0 & 672 $\pm$ 0 & 142 $\pm$ 9 & 5/5 & 5.8 $\pm$ 0.1 & --\\
+\midrule
+\multirow{3}{*}{protocol-trace} & H & 0 & 2140 $\pm$ 1 & 406 $\pm$ 28 & 2/5 & 7.7 $\pm$ 0.5 & 3$\times$ input parsing: the model repaired the trace itself and passed \cs{[open, close]} instead of \cs{[open]}; the verifier then correctly accepted ``no edit needed'' for that wrong input\\
+ & D & 1024 $\pm$ 0 & 1886 $\pm$ 29 & 349 $\pm$ 39 & 5/5 & 6.2 $\pm$ 0.5 & --\\
+ & G & 0 & 660 $\pm$ 0 & 120 $\pm$ 3 & 5/5 & 5.9 $\pm$ 0.2 & --\\
+\midrule
+\multirow{3}{*}{league} & H & 0 & 2341 $\pm$ 63 & 437 $\pm$ 30 & 5/5 & 7.3 $\pm$ 0.4 & -- (one run also made an empty task call, rejected by the input check)\\
+ & D & 922 $\pm$ 428 & 1893 $\pm$ 86 & 331 $\pm$ 17 & 5/5 & 7.0 $\pm$ 0.6 & --\\
+ & G & 0 & 792 $\pm$ 0 & 138 $\pm$ 3 & 5/5 & 6.0 $\pm$ 0.2 & --\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{What exploration showed.}
+\begin{itemize}
+\item On the four tool tasks, every run made exactly two model calls: one to call the task, and one to restate the verified result in prose.
+\item Most of each run's time was the plugin, not the model. On these four tasks, tool time averaged 4.3--4.7\,s per run against 1.5--2.6\,s of model time.
+\item On balanced-batch (an agent task), most tokens are spent by the inner agent that proposes partitions.
+\end{itemize}
+These observations led directly to the two changes.
+
+%-------------------------------------------------------------------
+\section*{1. Task Selection}
+
+The five tasks are the five plugins I published for the milestone (\url{https://github.com/ZiwenLiu2002/zl166-*}). Each has a small, fully specified input, a unique correct answer, and a verifier that needs no LLM.
+\begin{itemize}
+\item \textbf{balanced-batch} (\cs{runner: agent}): split items a--d (weights 8,7,6,5) into 2 non-empty batches with the smallest maximum load. An inner agent proposes partitions through \cs{evaluate\_partition}.
+\item \textbf{ranked-choice} (\cs{runner: tool}): recount a 3-candidate, 3-ballot instant-runoff election round by round.
+\item \textbf{ipv4-subnets} (\cs{runner: tool}): place aligned, non-overlapping CIDR blocks for 60 and 20 hosts inside \cs{10.0.0.0/24}.
+\item \textbf{protocol-trace} (\cs{runner: tool}): repair the trace \cs{[open]} of a 3-state machine with at most one edit.
+\item \textbf{league} (\cs{runner: tool}): rebuild a 3-team table from two match scores, with points, goal-difference, goals-for and ID tie-breaks.
+\end{itemize}
+
+They are representative of what I study, the \emph{overhead around} a verified plugin result, for three reasons:
+\begin{itemize}
+\item Four tasks are the common shape of a RUSH plugin chat: read a natural-language request, call one task, get a verified answer. Here the per-run model turns and plugin launches are the whole cost.
+\item One task is an agent task, where the cost is dominated by an inner agent that neither change touches. It is the control that shows where the changes should \emph{not} help.
+\item Because the verifier decides correctness, any change that saves work can be checked to not cost accuracy.
+\end{itemize}
+
+%-------------------------------------------------------------------
+\section*{2. Task Validation}
+
+\textbf{How each validator works.} Each plugin's \cs{verifier/} package (46--69 lines in \cs{checks.py}) imports only the plugin's \cs{contract.py} data types, never its solver. From the task input it recomputes the unique canonical answer with an independent implementation, then compares it field by field with the output. It uses no LLM, network, randomness, clock or subprocess, and the course harness runs it twice and requires identical verdicts.
+\begin{itemize}
+\item \textbf{balanced-batch} checks that every item appears exactly once and that no batch is empty, recomputes every load, and enumerates every partition ($\le$10 items, $\le$4 batches) to prove the returned maximum load optimal and canonically ordered.
+\item \textbf{ranked-choice} recounts every round: first active preference, strict majority, exhausted ballots, and elimination of the lowest tally, with ties broken by the lexicographically greatest ID. It compares the full round history and the winner.
+\item \textbf{ipv4-subnets} parses addresses as integers and recomputes block size, alignment, containment, overlap, usable capacity, largest-first placement, and infeasibility.
+\item \textbf{protocol-trace} replays the deterministic machine and enumerates every zero- or one-edit repair (insertion, deletion, replacement). It checks acceptance and the canonical choice by position, kind and event, or verifies ``unrepairable''.
+\item \textbf{league} recomputes played, points, goals for and against, goal difference, and the sorted table under the four ordered tie-breaks.
+\end{itemize}
+
+Each validator also has an input check, which bounds the input size and rejects duplicates, unknown IDs, malformed CIDRs and non-deterministic machines.
+
+\textbf{Why it catches every corner case in scope.} Within each task's bounded input space, the verifier does not sample or estimate. It recomputes the single canonical answer by exhaustive enumeration (balanced-batch, protocol-trace) or by an exact simulation of the stated rules (the other three), and every field of the output must equal it. So any wrong output fails: a wrong load, a non-optimal partition, a wrong tie-break, an overlapping subnet, or a valid but non-canonical repair. The bounds (for example, at most 10 items or 12 trace events) are enforced by the input check, so a case outside them is rejected, never silently judged.
+
+The verifier's scope ends at the arguments it is given. It checks the output against the task input the agent passed, not against the user's prose. Table~\ref{tab:task0} shows exactly this case: Haiku passed an already-repaired trace, and the verifier correctly found that no edit was needed. This is why the success rule in Section~0 adds the canonical-input check (ii).
+
+\textbf{How the validators were developed and checked.} I wrote the five plugins and their validators for the milestone with the Codex coding agent (model \cs{gpt-5.6-sol}) on 2026-11-01. It followed the course's \cs{publish-plugin} rules and started from the \cs{arxiv-source} reference plugin. My prompts were short and in Chinese; translated, those that shaped and checked the validators were:
+\begin{enumerate}
+\item ``Check this assignment [milestone PDF attached]. I have an account and access. Check the GitHub code, give me a plan to complete it, and propose several tasks.''
+\item ``OK, go ahead. I haven't created the repositories yet, what should I do?''
+\item ``[link to the class sign-up sheet] These were already done by others; don't duplicate them.''
+\item ``What are your five tasks, and do they overlap with the sheet?'' and ``Where does your data come from?''
+\item ``Give me the other prompts too; I'll enter them all at once and send you the results.'' (the RUSH run prompts in Section~1)
+\end{enumerate}
+Later prompts concerned only the milestone report's wording and removing code comments.
+
+In the agent's first plan, four of the five tasks (meeting slots, invoice matching, course prerequisites, shortest path) overlapped with the sheet. After prompt~3 they were replaced, and balanced-batch was kept.
+
+The validators were then checked in four ways:
+\begin{itemize}
+\item 12 unit tests (\cs{tests/test\_verifier.py}) cover correct, wrong, forged, missing, malformed and boundary cases. Examples: a valid but non-optimal partition, forged loads, exhausted ballots, an infeasible request set, an unrepairable trace, and an empty season.
+\item \cs{uv lock --check}, \cs{ruff}, \cs{nanoagent plugin inspect} (status \emph{ready}) and \cs{nanoagent plugin pack} all passed.
+\item All five were published to RUSH Lab and returned a green \emph{Checked} verdict with \cs{deepseek-v4-flash-0731}.
+\item The 300 runs of this project add an end-to-end check. Every verdict marked valid on the canonical input was exactly the known correct answer, one distinct output per task: for example \{a,d\},\{b,c\} with load 13, and \cs{10.0.0.0/26} + \cs{10.0.0.64/27}. The only invalid verdicts (4) rejected the non-optimal partition \{a,c\},\{b,d\}.
+\end{itemize}
+
+%-------------------------------------------------------------------
+\section*{3. Idea and Hypothesis}
+
+\textbf{A: finish on a verified result.} A plugin chat on a tool task always takes two model calls. The first reads the request and calls the task. The second re-reads the whole context (system prompt, task schema, the tool result) only to restate a result that the page already shows with a verifier verdict.
+
+\emph{Hypothesis A:} when a task's result passes its deterministic verifier, the second model call adds no information. Ending the run there with a templated answer (``Ran \textless task\textgreater: \ldots{} The result passed its check (\textless verdict message\textgreater).'') removes one of the two model calls on tool tasks. That should cut tokens per run by roughly half, with no loss of success, because a result that fails its check still goes back to the model to fix and retry. On the agent task the saving should be small, since the inner agent's tokens are untouched.
+
+\textbf{B: reuse the plugin process.} Every \cs{runner: tool} call launches the plugin afresh: \cs{uv lock --check}, \cs{uv run}, imports and the MCP handshake, for a tool call that itself takes milliseconds. In Task~0 this tool time (4.3--4.7\,s) exceeded model time.
+
+\emph{Hypothesis B:} keeping one plugin process per (plugin, workspace) removes the launch from every call after the first. That should cut warm latency by the launch share of tool time and leave tokens unchanged. It should not affect the agent task, which is not pooled.
+
+\textbf{How the claims are tested.} I compare tokens, warm latency and success against unmodified NanoAgent on the same model and inputs. I measure each switch alone and together.
+
+%-------------------------------------------------------------------
+\section*{4. Dataset Design and Variation}
+
+The dataset is small: five tasks, one input each, 5 repetitions per model. It is still sufficient, because both hypotheses are about \emph{mechanism} costs that do not depend on the specific input:
+\begin{itemize}
+\item A removes a model turn whenever a verdict is valid.
+\item B removes a process launch whenever a pooled plugin is called again.
+\end{itemize}
+What must vary is the setting around that mechanism, and the five tasks vary it in the ways that matter:
+\begin{itemize}
+\item \textbf{Runner type:} four tool tasks, and one agent task with a hidden reference and an inner agent. The agent task tests the predicted \emph{absence} of an effect.
+\item \textbf{Input structure:} a weighted item list; ranked ballots; CIDR strings with host counts; a state machine with transitions and a trace; match scores with point rules.
+\item \textbf{Output structure and size:} partitions; round histories; allocations; edit records; full tables. The result text the second model call would restate therefore differs in length and kind.
+\item \textbf{Difficulty for the model:} the prompts need different parsing. ``at home'' scores, ballots as rankings, and a trace the model may be tempted to repair itself all appear, and Task~0 shows that the tasks produce different failure modes.
+\end{itemize}
+
+To make sure the measurements reflect the changes and not something else:
+\begin{itemize}
+\item All four variants run the same NanoAgent code with the switches set differently. With both off, the code path is the original one, which is tested.
+\item The four variants ran at the same time (\cs{run\_all.sh}), so network and machine load fell on all of them alike.
+\item Each (variant, model, task) cell had its own workspace, and every plugin's \cs{uv} environment was built before any timed run.
+\item Success needs the canonical input as well as a valid verdict, so A cannot ``win'' by accepting a verified answer to the wrong question.
+\item B's first, cold run is reported separately from the warm runs.
+\end{itemize}
+
+%-------------------------------------------------------------------
+\section*{5. Baseline and Fair Comparisons}
+
+\textbf{Baseline:} NanoAgent from \url{https://github.com/RUSH-LAB/nanoagent}, branch \cs{production}, commit \cs{189454718}. It is the harness RUSH Lab runs for plugin chats, used unmodified (both switches off), with the deployed configuration of Section~0.
+
+\textbf{Comparisons:} each harness variant is compared with the baseline \emph{within} one model and version:
+\begin{itemize}
+\item \cs{deepseek/deepseek-v4-flash-0731}, the deployed default;
+\item \cs{anthropic/claude-haiku-5.5};
+\item \cs{google/gemini-3.5-flash-lite}.
+\end{itemize}
+Every comparison uses the same prompts and the same settings (temperature 0, \cs{max\_tokens} 2048, \cs{max\_steps} 6, limits as deployed), with 5 tasks $\times$ 5 repetitions per (variant, model).
+
+The baseline numbers are in Table~\ref{tab:task0} (per task) and Table~\ref{tab:pooled} (pooled). As explained in Section~0, every variant was run locally with the deployed configuration because rush-lab.org returned 502 and the desktop app's sandbox check failed. The baseline and the variants share this setup, so the comparison stays apples-to-apples.
+
+%-------------------------------------------------------------------
+\section*{6. Harness Modifications}
+
+I extended NanoAgent itself. Both switches are new \cs{WebConfig} fields with default \cs{False}, set from the YAML config as the repository requires. The experiment runner exposes them as \cs{--finish-on-verified} and \cs{--reuse-sessions}. All paths are under \cs{nanoagent/src/nanoagent/}.
+
+\textbf{A, \cs{finish\_on\_verified}:}
+\begin{itemize}
+\item \cs{core/tool.py}: \cs{ToolText}, the tool-result string type, gets an optional \cs{final} answer.
+\item \cs{core/agent.py}: in the agent loop, right after a step's tool results are appended, the run ends with \cs{StopReason.ANSWER} if every call of the step returned a \cs{final} and none is an error. No further model call is made.
+\item \cs{web/plugin\_agent.py}: \cs{TaskTool}, a plugin task exposed as the chat's tool, sets \cs{final} only when the task's verdict is valid, using \cs{verified\_answer()}. An invalid or failed result goes back to the model unchanged.
+\end{itemize}
+
+\textbf{B, \cs{reuse\_plugin\_sessions}:}
+\begin{itemize}
+\item New \cs{plugin/pool.py}: a \cs{SessionPool} keeps one \cs{PluginSession} (MCP stdio client and plugin process) per (plugin root, workspace). It is launched on first use, and each session is held open by its own asyncio task. Calls to one process are serialized.
+\item \cs{plugin/tasks.py}: a \cs{runner: tool} call goes through the pool when one is installed, after the same input check as \cs{call\_tool\_async}.
+\item \cs{web/app.py}: the service's lifespan creates the pool and closes it on shutdown.
+\end{itemize}
+Input, output and task verifiers still run on every call. If a kept process's answer fails the output check, the pool retires that process and makes the call again in a fresh one. Agent and decide tasks keep their own per-task sessions, and reference tools keep their scratch workspaces, so neither is pooled.
+
+\textbf{Tests:} \cs{nanoagent/test/test\_efficiency.py} adds 7 tests, all passing:
+\begin{itemize}
+\item the loop ends on \cs{final} but not on an error or an ordinary result;
+\item A answers a verified task with one model turn, is off by default, and still returns a failed task to the model;
+\item B launches a workspace's plugin once across calls, and no pool exists without it.
+\end{itemize}
+The existing plugin, web-plugin, dataflow, profiler and package test files also pass: 238 tests in total with the new ones. The pool's fallback after a failed output check, and its relaunch after a kept process exits, have no dedicated test.
+
+%-------------------------------------------------------------------
+\section*{7. Evaluation Metrics}
+
+\textbf{Primary metrics.}
+\begin{enumerate}
+\item \textbf{Tokens per run}: input + output over every model call of the run, including an agent task's inner agent. This is A's target, and it scales cost. It is taken from the run profile's usage, since \cs{AgentResult.usage} omits inner-agent calls.
+\item \textbf{Warm latency per run}: wall-clock time of one chat, excluding the first repetition of each cell. This is B's target. The first repetition, which for B includes the launch, is reported as cold latency.
+\item \textbf{Success rate}: the guard. A change only counts if it does not lower success.
+\end{enumerate}
+I also report model calls per run and cost.
+
+\textbf{Stability.} Every cell has 5 repetitions, and the tables report the standard deviation.
+\begin{itemize}
+\item Token counts vary little: in the baseline, the standard deviation of input tokens on tool tasks is at most 86 tokens, under 6\% of the mean.
+\item On the tool tasks, the standard deviation of warm latency is at most 0.8\,s in every cell except the Haiku ranked-choice baseline (1.4\,s). The effects (1--4\,s) are larger.
+\item The effects have the same sign and similar size across all three models and all four tool tasks.
+\end{itemize}
+
+\textbf{Other sources of variation and how I handled them.}
+\begin{itemize}
+\item \textbf{Network and load:} the variants ran concurrently.
+\item \textbf{OpenRouter routing and prompt caching:} deepseek's cached tokens vary from run to run. I compare total tokens, not cached tokens.
+\item \textbf{Model nondeterminism at temperature 0:} it is visible in Haiku's protocol-trace parsing. I report per-task results, not only pooled ones.
+\item \textbf{One-time costs:} \cs{uv} builds were done before timing, and B's launch is reported as cold latency.
+\end{itemize}
+
+\textbf{Effects that could undermine the conclusion.} Two checks guard against hidden effects.
+\begin{itemize}
+\item Pooled success could hide a task-level loss, so per-task success is in Table~\ref{tab:effects}.
+\item A could in principle remove the model's chance to notice a wrong input after the result. In all 6 baseline and B runs where Haiku passed a wrong trace, its second turn did not notice and reported a successful repair, so A removed no correction that the baseline actually made.
+\end{itemize}
+
+%-------------------------------------------------------------------
+\section*{8. Experimental Results}
+
+\begin{table}[h]
+\centering\small
+\caption{All five tasks pooled, per model (25 runs per variant). $\Delta$ = variant mean / baseline mean $-$ 1, same model.}
+\label{tab:pooled}
+\begin{tabular}{llcrrrrr}
+\toprule
+Model & Variant & Success & Tokens/run & $\Delta$ tokens & Calls/run & Warm lat. (s) & $\Delta$ warm\\
+\midrule
+\multirow{4}{*}{deepseek-v4-flash} & Baseline & 25/25 & 2758 & -- & 2.6 & 7.3 & --\\
+ & A & 25/25 & 1657 & $-$40\% & 1.6 & 6.7 & $-$9\%\\
+ & B & 25/25 & 2760 & +0\% & 2.6 & 5.3 & $-$27\%\\
+ & A+B & 25/25 & 1705 & $-$38\% & 1.6 & 4.8 & $-$35\%\\
+\midrule
+\multirow{4}{*}{claude-haiku-5.5} & Baseline & 22/25 & 3286 & -- & 2.6 & 8.5 & --\\
+ & A & 25/25 & 2037 & $-$38\% & 1.6 & 7.3 & $-$14\%\\
+ & B & 22/25 & 3284 & $-$0\% & 2.6 & 6.3 & $-$26\%\\
+ & A+B & 24/25 & 1965 & $-$40\% & 1.6 & 5.1 & $-$40\%\\
+\midrule
+\multirow{4}{*}{gemini-3.5-flash-lite} & Baseline & 24/25 & 1189 & -- & 2.8 & 7.3 & --\\
+ & A & 25/25 & 747 & $-$37\% & 1.7 & 6.5 & $-$11\%\\
+ & B & 24/25 & 1130 & $-$5\% & 2.6 & 5.3 & $-$27\%\\
+ & A+B & 23/25 & 711 & $-$40\% & 1.8 & 4.7 & $-$35\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering\small
+\caption{Per task and model: $\Delta$ tokens per run and $\Delta$ warm latency vs.\ baseline (same model); success out of 5 for baseline / A / B / A+B.}
+\label{tab:effects}
+\begin{tabular}{llrrrrrrc}
+\toprule
+ & & \multicolumn{3}{c}{$\Delta$ tokens} & \multicolumn{3}{c}{$\Delta$ warm latency} & Success\\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}
+Task & Model & A & B & A+B & A & B & A+B & base/A/B/AB\\
+\midrule
+\multirow{3}{*}{balanced-batch} & H & $-$17\% & $-$1\% & $-$17\% & $-$4\% & $-$0\% & $-$7\% & 5/5/5/5\\
+ & D & $-$17\% & +0\% & $-$15\% & +1\% & +8\% & +1\% & 5/5/5/5\\
+ & G & $-$16\% & $-$11\% & $-$23\% & $-$2\% & $-$3\% & $-$5\% & 4/5/4/3\\
+\midrule
+\multirow{3}{*}{ranked-choice} & H & $-$60\% & +1\% & $-$60\% & $-$25\% & $-$37\% & $-$65\% & 5/5/5/5\\
+ & D & $-$56\% & +1\% & $-$57\% & $-$11\% & $-$45\% & $-$53\% & 5/5/5/5\\
+ & G & $-$54\% & +1\% & $-$54\% & $-$10\% & $-$41\% & $-$50\% & 5/5/5/5\\
+\midrule
+\multirow{3}{*}{ipv4-subnets} & H & $-$56\% & +2\% & $-$56\% & $-$20\% & $-$36\% & $-$59\% & 5/5/5/5\\
+ & D & $-$56\% & $-$2\% & $-$56\% & $-$12\% & $-$43\% & $-$49\% & 5/5/5/5\\
+ & G & $-$58\% & $-$1\% & $-$58\% & $-$16\% & $-$40\% & $-$49\% & 5/5/5/5\\
+\midrule
+\multirow{3}{*}{protocol-trace} & H & $-$49\% & +2\% & $-$49\% & $-$15\% & $-$37\% & $-$48\% & 2/5/2/4\\
+ & D & $-$56\% & $-$7\% & $-$53\% & $-$10\% & $-$42\% & $-$48\% & 5/5/5/5\\
+ & G & $-$51\% & $-$0\% & $-$51\% & $-$19\% & $-$43\% & $-$54\% & 5/5/5/5\\
+\midrule
+\multirow{3}{*}{league} & H & $-$46\% & $-$2\% & $-$59\% & $-$18\% & $-$41\% & $-$51\% & 5/5/5/5\\
+ & D & $-$56\% & +7\% & $-$53\% & $-$21\% & $-$46\% & $-$58\% & 5/5/5/5\\
+ & G & $-$54\% & $-$0\% & $-$54\% & $-$18\% & $-$41\% & $-$56\% & 5/5/5/5\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{main_figure.png}
+\caption{Tokens per run (top) and warm latency per run (bottom) by task, one column per model; bars are mean $\pm$ sd over 5 runs (warm: repetitions 2--5).}
+\label{fig:main}
+\end{figure}
+
+\textbf{Overall.} Within every model, A cut tokens per run by 37--40\% and B cut warm latency by 26--27\%. Together they cut tokens by 38--40\% and warm latency by 35--40\% (Table~\ref{tab:pooled}, Figure~\ref{fig:main}). The four variants ran 300 chats for \$0.079 at OpenRouter list prices (the harness's own cost accounting). A halved the cost per run on every model: for example, deepseek went from \$0.00015 to \$0.00008.
+
+\textbf{ranked-choice, ipv4-subnets, league (tool tasks).} These three behave the same way and match both hypotheses.
+\begin{itemize}
+\item A removed exactly one model call (2 $\rightarrow$ 1) in every run but one. In that Haiku league run, the model sent an empty task call alongside the correct one. The error rightly kept A from ending the run, so the run took one more model turn. Tokens fell by 54--60\%, apart from Haiku league at $-$46\%, which is due to that one run (A+B on the same cell: $-$59\%). Warm latency fell by 10--25\%, the time of the skipped model turn.
+\item B left tokens within $\pm$7\% but cut warm latency by 36--46\%. Per-run tool time dropped from 4.1--4.4\,s on the cold first run to about 2\,s (1.8--2.5\,s) on warm runs. The remainder is the verifiers, which still run in fresh processes by design.
+\item Combined, warm latency went from 5.7--7.7\,s to 2.6--3.5\,s ($-$49\% to $-$65\%), and every run succeeded under every variant.
+\end{itemize}
+
+\textbf{protocol-trace (tool task).} The efficiency effects are the same: A cut tokens by 49--56\%, B cut warm latency by 37--43\%, and A+B cut warm latency by 48--54\%. Success differs for Haiku only: 2/5, 5/5, 2/5 and 4/5 for baseline, A, B and A+B.
+
+This difference is \emph{not} an effect of A. Every failure happened in the first model turn, which is identical in all four variants: Haiku solved the puzzle itself and passed \cs{[open, close]} as the trace. A and B act only after that turn. Pooled over the four variants, Haiku made this mistake in 7 of 20 runs. Deepseek and Gemini succeeded in all 40 of their runs.
+
+\textbf{balanced-batch (agent task, the control).} As predicted, the gains were small.
+\begin{itemize}
+\item A saved 16--17\% of tokens: the outer chat's final turn. The inner agent, which spends most of the 5--6 model calls, is untouched.
+\item B changed warm latency by only $-$3\% to +8\%, because agent tasks are not pooled.
+\item Gemini's successes (4/5/4/3) vary because its inner agent sometimes returned the non-optimal partition \{a,c\},\{b,d\}, which the verifier rejected. This happens before the result exists, so neither A nor B can cause or prevent it.
+\end{itemize}
+
+%-------------------------------------------------------------------
+\section*{9. Conclusion}
+
+Both hypotheses held, on three different LLMs compared separately against the same baseline harness.
+\begin{itemize}
+\item \textbf{A:} once a deterministic verifier has accepted a plugin result, the model turn that restates it is pure overhead. Ending the run there removed one model call per tool-task chat and roughly half its tokens, and success did not drop: failed results still return to the model, and the only success changes trace back to first-turn parsing that A does not touch.
+\item \textbf{B:} on these plugins, launching the process costs more than the model. Keeping it alive per workspace cut warm latency by 36--46\% on tool tasks without changing tokens or any verifier check.
+\item The agent task showed the predicted small or zero effect, which supports the claim that the gains come from the two mechanisms rather than from the particular inputs.
+\end{itemize}
+Together the two switches make the common RUSH plugin chat about 40\% cheaper and 35--40\% faster. These numbers come from a local reproduction of the deployed configuration, not from rush-lab.org itself, and on the Windows desktop app B's saving is expected to be larger but was not measured.
+
+\end{document}
