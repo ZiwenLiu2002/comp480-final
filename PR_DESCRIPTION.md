@@ -49,4 +49,6 @@ Existing related tests (plugin, web plugins, dataflow, profiler, package) also p
 ## Notes
 
 - Not tested in a rebuilt RUSH Lab desktop app: rush-lab.org returned 502 for plugins when I ran this, and the desktop app's Windows sandbox check failed on my machine. All numbers come from running the plugin chat locally with the deployed config.
+- With A, the user gets a short fixed message instead of the model's own explanation of the result.
+- Only tested on my five plugins, one input each, 5 runs per setting.
 - Neither flag is turned on in any deploy config.
