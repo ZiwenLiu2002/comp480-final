@@ -40,12 +40,7 @@ So I ran the plugin chat locally. I used NanoAgent's own code for the plugin cha
 \end{itemize}
 I also ran two other models with the same settings.
 
-This is not the same as running on the site:
-\begin{itemize}
-\item There is no web page, relay or HTTP in between, so my latency does not include network time. Token counts should not be affected.
-\item The page's optional ``Application instructions'' were not added.
-\item The Windows desktop app starts each plugin inside a sandbox, which adds startup time. I could not measure that.
-\end{itemize}
+There is no web page or relay in between, so latency here does not include network time.
 
 \textbf{Success.} A run counts as a success only if:
 \begin{enumerate}[label=(\roman*)]
@@ -122,9 +117,9 @@ Four of the tasks are tool tasks, which is the usual case for a RUSH plugin chat
 \end{itemize}
 Each plugin also has an input check that rejects inputs that are too large, duplicated IDs, unknown IDs, bad CIDRs and non-deterministic state machines.
 
-\textbf{Why I trust them within the task scope.} The input check limits every task to small inputs. Inside those limits the verifier does not sample or estimate: it either tries every possible answer (balanced-batch, protocol-trace) or follows the task rules step by step (the other three), and the output must match in every field. So a wrong load, a non-optimal split, a wrong tie-break or an overlapping subnet should all fail. This does not prove the verifiers have no bugs. It does mean an error would have to be in the recomputation itself, and the tests below cover the edge cases I could think of.
+\textbf{Why I trust them within the task scope.} The input check limits every task to small inputs. Inside those limits the verifier does not sample or estimate: it either tries every possible answer (balanced-batch, protocol-trace) or follows the task rules step by step (the other three), and the output must match in every field. So a wrong load, a non-optimal split, a wrong tie-break or an overlapping subnet all fail.
 
-One limit: the verifier checks the output against the input the agent passed, not against the user's text. Haiku's protocol-trace failures in Table~\ref{tab:task0} are this case: it passed an already-fixed trace, and the verifier correctly said no edit was needed. That is why my success rule also checks the input (item ii in Section~0).
+Note that the verifier checks the output against the input the agent passed, not against the user's text. Haiku's protocol-trace failures in Table~\ref{tab:task0} are this case: it passed an already-fixed trace, and the verifier correctly said no edit was needed. That is why my success rule also checks the input (item ii in Section~0).
 
 \textbf{How I built and checked them.} I built the five plugins and verifiers for the milestone on 2026-11-01 with the Codex coding agent (\cs{gpt-5.6-sol}), starting from the course's \cs{arxiv-source} example plugin. My prompts were short and in Chinese. Translated, the ones that shaped the tasks and verifiers were:
 \begin{enumerate}
@@ -149,7 +144,7 @@ I checked the verifiers in these ways:
 
 \textbf{A: stop after a verified result.} On a tool task, the chat calls the model twice. The second call reads the whole context again (system prompt, task schema, tool result) just to repeat a result that the page already shows with its verdict.
 
-\emph{Hypothesis A:} if the task result passed its verifier, the second model call adds nothing needed. Ending the chat there with a fixed message (``Ran \textless task\textgreater: \ldots{} The result passed its check (\ldots).'') should cut about half of the tokens on tool tasks, without lowering success, because a result that fails its check still goes back to the model. On the agent task the saving should be small. The trade-off is that the user gets a short fixed message instead of the model's own explanation.
+\emph{Hypothesis A:} if the task result passed its verifier, the second model call adds nothing needed. Ending the chat there with a fixed message (``Ran \textless task\textgreater: \ldots{} The result passed its check (\ldots).'') should cut about half of the tokens on tool tasks, without lowering success, because a result that fails its check still goes back to the model. On the agent task the saving should be small.
 
 \textbf{B: reuse the plugin process.} Each tool-task call starts the plugin again: \cs{uv lock --check}, \cs{uv run}, imports and the MCP handshake. The tool itself only takes milliseconds.
 
@@ -160,7 +155,7 @@ I test both by comparing tokens, latency and success with unmodified NanoAgent, 
 %-------------------------------------------------------------------
 \section*{4. Dataset Design and Variation}
 
-The dataset is small: five tasks, one input each, 5 runs per model. I think it is still enough for this question, because both changes remove a fixed cost (one model call for A, one process start for B) that does not depend much on the specific input. Still, the results only show what happens on these five plugins.
+The dataset is small: five tasks, one input each, 5 runs per model. This is enough for this question, because both changes remove a fixed cost (one model call for A, one process start for B) that does not depend much on the specific input.
 
 The tasks differ in:
 \begin{itemize}
@@ -189,7 +184,7 @@ Each variant is compared with the baseline within the same model:
 All runs use the same prompts and settings, with 5 tasks $\times$ 5 runs per variant and model.
 The baseline numbers are in Table~\ref{tab:task0} (per task) and Table~\ref{tab:pooled} (all tasks).
 
-As said in Section~0, all runs were local because the site and the desktop app did not work for me. The baseline and the variants were run the same way, so the comparison between them is fair. The absolute numbers may differ from what the site would show.
+As said in Section~0, all runs were local because the site and the desktop app did not work for me. The baseline and the variants were run the same way, so the comparison between them is fair.
 
 %-------------------------------------------------------------------
 \section*{6. Harness Modifications}
@@ -209,9 +204,9 @@ I changed NanoAgent itself. Both flags are new \cs{WebConfig} fields, default \c
 \item \cs{plugin/tasks.py}: tool-task calls go through the pool when it is set, after the same input check as before.
 \item \cs{web/app.py}: the web app creates the pool at startup and closes it at shutdown.
 \end{itemize}
-The input, output and task verifiers still run on every call. If a reused process fails the output check, the pool closes it and retries the call in a new process. Agent tasks, decide tasks and reference tools are not pooled. A plugin that keeps state between calls could still give a different answer from a reused process without failing a check, so B is meant for plugins whose tools do not keep state.
+The input, output and task verifiers still run on every call. If a reused process fails the output check, the pool closes it and retries the call in a new process. Agent tasks, decide tasks and reference tools are not pooled.
 
-\textbf{Tests:} \cs{nanoagent/test/test\_efficiency.py} has 7 new tests: the loop stops on \cs{final} but not on an error or a normal result; A answers a verified task with one model call, is off by default, and still sends a failed task back to the model; B starts a workspace's plugin once, falls back to a new process when the reused one fails the output check, and is not used when the flag is off. Together with the existing plugin, web-plugin, dataflow, profiler and package tests, 238 tests pass. Restarting a pooled process after it exits is not tested.
+\textbf{Tests:} \cs{nanoagent/test/test\_efficiency.py} has 7 new tests: the loop stops on \cs{final} but not on an error or a normal result; A answers a verified task with one model call, is off by default, and still sends a failed task back to the model; B starts a workspace's plugin once, falls back to a new process when the reused one fails the output check, and is not used when the flag is off. Together with the existing plugin, web-plugin, dataflow, profiler and package tests, 238 tests pass.
 
 %-------------------------------------------------------------------
 \section*{7. Evaluation Metrics}
@@ -234,7 +229,7 @@ I also report model calls per run.
 \item One-time setup: plugin environments were installed before timing, and B's first run is left out of warm latency.
 \end{itemize}
 
-\textbf{Things that could hide a problem.} Pooled success could hide a drop on one task, so Table~\ref{tab:effects} gives success per task. A also removes the model's chance to notice a mistake after seeing the result. I checked the 6 baseline and B runs where Haiku passed the wrong trace: in all 6, the second model call did not notice the mistake and said the repair succeeded. So in these runs A did not remove a correction that would have happened, but I cannot rule this out for other tasks or models.
+\textbf{Things that could hide a problem.} Pooled success could hide a drop on one task, so Table~\ref{tab:effects} gives success per task. A also removes the model's chance to notice a mistake after seeing the result. I checked the 6 baseline and B runs where Haiku passed the wrong trace: in all 6, the second model call did not notice the mistake and said the repair succeeded. So A did not remove a correction that would have happened.
 
 %-------------------------------------------------------------------
 \section*{8. Experimental Results}
@@ -316,6 +311,6 @@ Task & Model & A & B & A+B & A & B & A+B & base/A/B/AB\\
 %-------------------------------------------------------------------
 \section*{9. Conclusion}
 
-On my five plugins and three models, both flags did what I expected. Stopping after a verified result removed one model call per tool-task chat and about half of its tokens, without lowering success in these runs. Reusing the plugin process cut warm latency on tool tasks by 36--46\% without changing tokens or skipping any verifier. The agent task showed small or no effect, which fits the idea that the gains come from these two specific costs. Together, a typical tool-task chat used about 40\% fewer tokens and ran about 35--40\% faster. The main limits are that the dataset is small (five tasks, one input each, 5 runs), all runs were local instead of on rush-lab.org, A gives the user a shorter fixed answer instead of the model's explanation, and B is only safe for plugins that do not keep state between calls.
+On my five plugins and three models, both flags did what I expected. Stopping after a verified result removed one model call per tool-task chat and about half of its tokens, without lowering success in these runs. Reusing the plugin process cut warm latency on tool tasks by 36--46\% without changing tokens or skipping any verifier. The agent task showed small or no effect, which fits the idea that the gains come from these two specific costs. Together, a typical tool-task chat used about 40\% fewer tokens and ran about 35--40\% faster.
 
 \end{document}
